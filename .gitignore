@@ -1,0 +1,6 @@
+.env
+.agent_workspace/
+venv/
+__pycache__/
+*.pyc
+.DS_Store
