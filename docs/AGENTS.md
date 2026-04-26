@@ -31,6 +31,7 @@ project/
 │       ├── task_manager.py
 │       ├── supervisor.py
 │       ├── sub_agent.py
+│       ├── synthesizer.py
 │       ├── orchestrator.py
 │       └── tools/
 │           ├── __init__.py
@@ -1121,6 +1122,7 @@ from pathlib import Path
 from typing import Callable, Any, Awaitable
 
 from core.agent_harness.task_manager import TaskManager, TaskStatus
+from core.agent_harness.synthesizer import default_synthesize_response
 
 WORKSPACE_ROOT = Path(".agent_workspace").resolve()
 
@@ -1130,11 +1132,11 @@ class Orchestrator:
     def __init__(
         self,
         create_sub_agent: Callable[..., Any],
-        synthesize_response: Callable[[str, list], Awaitable[str]],
+        synthesize_response: Callable[[str, list], Awaitable[str]] | None = None,
     ):
         self.task_manager = TaskManager()
         self.create_sub_agent = create_sub_agent
-        self.synthesize_response = synthesize_response
+        self.synthesize_response = synthesize_response or default_synthesize_response
 
     async def execute(self, user_message: str, supervisor_plan: dict) -> str:
         session_id = f"sess_{uuid.uuid4().hex[:8]}"
@@ -1210,6 +1212,56 @@ class Orchestrator:
             self.task_manager.mark_failed(task.task_id, str(e))
         except Exception as e:
             self.task_manager.mark_failed(task.task_id, f"{type(e).__name__}: {e}")
+```
+
+Synthesis behavior:
+
+- `Orchestrator` always calls `self.synthesize_response(...)` after specialist tasks complete.
+- If app code provides a custom synthesizer callback, that override is used.
+- If no callback is provided, core falls back to `default_synthesize_response` from `core/agent_harness/synthesizer.py`.
+
+---
+
+## Step 11b — Create core/agent_harness/synthesizer.py
+
+Create `core/agent_harness/synthesizer.py` with exactly this content:
+
+```python
+# synthesizer.py
+# Core fallback synthesis for projects that do not inject an app synthesizer.
+
+import json
+from typing import Any
+
+
+async def default_synthesize_response(user_message: str, completed_tasks: list[Any]) -> str:
+    """Return a deterministic merged view of completed task outputs."""
+    task_results: list[dict[str, Any]] = []
+    for task in completed_tasks:
+        result = getattr(task, "result", None)
+        if not isinstance(result, dict):
+            continue
+        task_results.append(
+            {
+                "task_id": getattr(task, "task_id", None),
+                "agent_type": getattr(task, "agent_type", None),
+                "finish_reason": getattr(task, "finish_reason", None),
+                "result": result,
+            }
+        )
+
+    if not task_results:
+        return (
+            "No synthesizable task output was produced. "
+            "No completed task contained a structured result payload."
+        )
+
+    payload = {
+        "user_message": user_message,
+        "synthesized_from": len(task_results),
+        "task_results": task_results,
+    }
+    return json.dumps(payload, indent=2)
 ```
 
 ---
@@ -1376,6 +1428,7 @@ ls -la core/agent_harness/*.py core/agent_harness/tools/*.py src/app/*.py
 # core/agent_harness/task_manager.py
 # core/agent_harness/supervisor.py
 # core/agent_harness/sub_agent.py
+# core/agent_harness/synthesizer.py
 # core/agent_harness/orchestrator.py
 # core/__init__.py
 # core/agent_harness/__init__.py

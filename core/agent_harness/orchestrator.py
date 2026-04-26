@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Any, Awaitable
 
 from core.agent_harness.task_manager import TaskManager, TaskStatus
+from core.agent_harness.synthesizer import default_synthesize_response
 
 WORKSPACE_ROOT = Path(".agent_workspace").resolve()
 
@@ -17,11 +18,11 @@ class Orchestrator:
     def __init__(
         self,
         create_sub_agent: Callable[..., Any],
-        synthesize_response: Callable[[str, list], Awaitable[str]],
+        synthesize_response: Callable[[str, list], Awaitable[str]] | None = None,
     ):
         self.task_manager = TaskManager()
         self.create_sub_agent = create_sub_agent
-        self.synthesize_response = synthesize_response
+        self.synthesize_response = synthesize_response or default_synthesize_response
 
     async def execute(self, user_message: str, supervisor_plan: dict) -> str:
         session_id = f"sess_{uuid.uuid4().hex[:8]}"
