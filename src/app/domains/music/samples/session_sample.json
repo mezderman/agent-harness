@@ -1,0 +1,41 @@
+{
+  "session_name": "Neon Nights Mix - v3",
+  "bpm": 124,
+  "key": "F# minor",
+  "tracks": [
+    {
+      "name": "Lead Vocal",
+      "kind": "audio",
+      "plugins": [
+        { "name": "Pro-Q 3", "preset": "Vocal Cleanup" },
+        { "name": "1176 Compressor", "preset": "Vocal Fast" },
+        { "name": "Sibilance", "preset": "Default" }
+      ]
+    },
+    {
+      "name": "Background Vocals",
+      "kind": "audio",
+      "plugins": [
+        { "name": "Pro-Q 3", "preset": "BGV Carve" },
+        { "name": "LA-2A", "preset": "Smooth Level" }
+      ]
+    },
+    {
+      "name": "Kick",
+      "kind": "audio",
+      "plugins": [
+        { "name": "Pro-Q 3", "preset": "Kick Punch" },
+        { "name": "Transient Shaper", "preset": "Punch +" }
+      ]
+    },
+    {
+      "name": "Bass",
+      "kind": "audio",
+      "plugins": [
+        { "name": "Pro-Q 3", "preset": "Bass Tight" },
+        { "name": "R-Bass", "preset": "Sub Support" },
+        { "name": "CLA-76", "preset": "Bass Control" }
+      ]
+    }
+  ]
+}
