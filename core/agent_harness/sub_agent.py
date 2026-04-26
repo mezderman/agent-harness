@@ -36,6 +36,7 @@ class SubAgent:
         # Layer 3: from orchestrator
         session_id:   str,
         workspace:    Path,
+        tool_module_roots: list[str] | None = None,
     ):
         self.agent_type    = agent_type
         self.system_prompt = system_prompt
@@ -46,7 +47,8 @@ class SubAgent:
         self.session_id    = session_id
         self.workspace     = workspace
         self.output_model  = output_model
-        self.tool_registry = load_tool_registry()
+        self.tool_module_roots = tool_module_roots or ["core.agent_harness.tools"]
+        self.tool_registry = load_tool_registry(self.tool_module_roots)
         self.input_dir     = self.workspace / "input"
         self.output_dir    = self.workspace / "output"
         self.scratch_dir   = self.workspace / "scratch"

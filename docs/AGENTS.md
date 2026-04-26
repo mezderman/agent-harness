@@ -45,8 +45,18 @@ project/
 │   ├── __init__.py
 │   └── app/
 │       ├── __init__.py
-│       ├── schemas.py
-│       ├── agent_registry.py
+│       ├── schemas.py              # backward-compatible re-export
+│       ├── agent_registry.py       # backward-compatible re-export
+│       ├── domains/
+│       │   ├── __init__.py
+│       │   ├── research/
+│       │   │   ├── __init__.py
+│       │   │   ├── schemas.py
+│       │   │   └── agent_registry.py
+│       │   └── music/
+│       │       ├── __init__.py
+│       │       └── tools/
+│       │           └── __init__.py
 │       └── main.py
 └── .agent_workspace/
 ```
@@ -82,6 +92,7 @@ Create `.env.example` with exactly this content:
 ```
 OPENAI_API_KEY=your_key_here
 TAVILY_API_KEY=your_key_here
+DEMO_DOMAIN=research
 ```
 
 Then copy it:
@@ -109,17 +120,18 @@ python -c "import pydantic_ai; print('pydantic_ai OK')"
 
 ---
 
-## Step 5 — Create src/app/agent_registry.py
+## Step 5 — Create src/app/domains/research/agent_registry.py
 
-Create `src/app/agent_registry.py` with exactly this content:
+Create `src/app/domains/research/agent_registry.py` with exactly this content:
 
 ```python
-# src/app/agent_registry.py
-# App-owned definitions for every agent type.
-# Core harness reads this through app wiring in src.
-# Engineers own this file — LLMs never write to it.
+# App-owned definitions for the research demo domain.
 
-from src.app.schemas import ResearchOutput, AnalystOutput
+from src.app.domains.research.schemas import ResearchOutput, AnalystOutput
+
+TOOL_MODULES = [
+    "core.agent_harness.tools",
+]
 
 AGENT_SPECS: dict[str, dict] = {
 
@@ -216,14 +228,12 @@ def get_output_model_map() -> dict[str, type]:
 
 ---
 
-## Step 5b — Create src/app/schemas.py
+## Step 5b — Create src/app/domains/research/schemas.py
 
-Create `src/app/schemas.py` with exactly this content:
+Create `src/app/domains/research/schemas.py` with exactly this content:
 
 ```python
-# src/app/schemas.py
-# App/domain output schemas.
-# Keep domain-specific structures in src, not in core.
+# Research domain output schemas.
 
 from pydantic import BaseModel, Field
 
@@ -252,6 +262,15 @@ class AnalystOutput(BaseModel):
     reason: str | None = None
     output: list[AnalystItem] = Field(default_factory=list)
 ```
+
+---
+
+## Step 5c — Optional compatibility re-exports
+
+If you want old imports to continue working while you migrate, keep thin re-export files:
+
+- `src/app/agent_registry.py` re-exports from `src.app.domains.research.agent_registry`
+- `src/app/schemas.py` re-exports from `src.app.domains.research.schemas`
 
 ---
 
@@ -480,7 +499,7 @@ Create `core/agent_harness/schemas.py` with exactly this content:
 # schemas.py
 # Shared schemas used across the harness.
 # IMPORTANT: keep this file runtime-generic only.
-# Domain output schemas belong in src/app/schemas.py.
+# Domain output schemas belong in src/app/domains/<domain>/schemas.py.
 
 from typing import Any, Literal
 from pydantic import BaseModel, Field
@@ -673,18 +692,23 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 from core.agent_harness.tools.base import ToolSpec, ToolExecutionResult
-from core.agent_harness import tools
 
 
-def load_tool_registry() -> dict[str, ToolSpec]:
+def load_tool_registry(module_roots: list[str] | None = None) -> dict[str, ToolSpec]:
+    roots = module_roots or ["core.agent_harness.tools"]
     registry: dict[str, ToolSpec] = {}
-    for m in pkgutil.iter_modules(tools.__path__):
-        if m.name.startswith("_") or m.name in {"base", "registry"}:
+    for root in roots:
+        pkg = importlib.import_module(root)
+        pkg_paths = getattr(pkg, "__path__", None)
+        if not pkg_paths:
             continue
-        mod = importlib.import_module(f"tools.{m.name}")
-        spec = getattr(mod, "TOOL_SPEC", None)
-        if isinstance(spec, ToolSpec):
-            registry[spec.name] = spec
+        for m in pkgutil.iter_modules(pkg_paths):
+            if m.name.startswith("_") or m.name in {"base", "registry"}:
+                continue
+            mod = importlib.import_module(f"{root}.{m.name}")
+            spec = getattr(mod, "TOOL_SPEC", None)
+            if isinstance(spec, ToolSpec):
+                registry[spec.name] = spec
     return registry
 
 
@@ -740,6 +764,7 @@ Tool architecture rules in this design:
 - Every tool exports one `TOOL_SPEC`.
 - Inputs and outputs are validated with Pydantic per tool.
 - `tools/registry.py` is the only place that discovers and executes tools.
+- Discovery is pluggable via `module_roots` (e.g. core tools + domain tools).
 - Tool descriptions are passed to sub-agents via `tool_catalog` in the task packet.
 - `sub_agent.py` only binds allowed tool names and runs the agent loop.
 
@@ -787,6 +812,7 @@ class SubAgent:
         # Layer 3: from orchestrator
         session_id:   str,
         workspace:    Path,
+        tool_module_roots: list[str] | None = None,
     ):
         self.agent_type    = agent_type
         self.system_prompt = system_prompt
@@ -797,7 +823,8 @@ class SubAgent:
         self.session_id    = session_id
         self.workspace     = workspace
         self.output_model  = output_model
-        self.tool_registry = load_tool_registry()
+        self.tool_module_roots = tool_module_roots or ["core.agent_harness.tools"]
+        self.tool_registry = load_tool_registry(self.tool_module_roots)
         self.input_dir     = self.workspace / "input"
         self.output_dir    = self.workspace / "output"
         self.scratch_dir   = self.workspace / "scratch"
@@ -1284,21 +1311,35 @@ Create `src/app/main.py` with exactly this content:
 
 import asyncio
 import json
+import os
 import shutil
+from importlib import import_module
 from pathlib import Path
 from dotenv import load_dotenv
 from pydantic_ai import Agent
 from core.agent_harness.supervisor import run_supervisor
 from core.agent_harness.orchestrator import Orchestrator
 from core.agent_harness.sub_agent import SubAgent
-from src.app.agent_registry import (
-    AGENT_SPECS,
-    get_agent_registry,
-    get_supervisor_catalog,
-    get_output_model_map,
-)
 
 load_dotenv()
+
+
+def _load_domain_registry_module():
+    domain = (os.getenv("DEMO_DOMAIN", "research") or "research").strip().lower()
+    module_path = f"src.app.domains.{domain}.agent_registry"
+    try:
+        module = import_module(module_path)
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            f"Unknown DEMO_DOMAIN='{domain}'. Expected a module at {module_path}."
+        ) from exc
+
+    for required_name in ("get_agent_registry", "get_supervisor_catalog", "get_output_model_map"):
+        if not hasattr(module, required_name):
+            raise RuntimeError(
+                f"Domain module {module_path} is missing required symbol: {required_name}"
+            )
+    return domain, module
 
 
 def clear_agent_workspace_sessions(workspace_root: Path = Path(".agent_workspace").resolve()) -> None:
@@ -1318,11 +1359,15 @@ def clear_agent_workspace_sessions(workspace_root: Path = Path(".agent_workspace
 
 
 async def handle_request(user_message: str, context: dict | None = None) -> str:
-    agent_registry = get_agent_registry()
-    supervisor_catalog = get_supervisor_catalog()
-    output_models = get_output_model_map()
+    domain, registry_module = _load_domain_registry_module()
+    domain_specs = getattr(registry_module, "AGENT_SPECS", {})
+    tool_module_roots = getattr(registry_module, "TOOL_MODULES", ["core.agent_harness.tools"])
+    agent_registry = registry_module.get_agent_registry()
+    supervisor_catalog = registry_module.get_supervisor_catalog()
+    output_models = registry_module.get_output_model_map()
 
     print("=" * 60)
+    print(f"DOMAIN: {domain}")
     print(f"USER: {user_message}")
     print("=" * 60)
 
@@ -1350,6 +1395,7 @@ async def handle_request(user_message: str, context: dict | None = None) -> str:
             task_brief=task_brief,
             session_id=session_id,
             workspace=workspace_root / f"{agent_type}-{task_id}",
+            tool_module_roots=tool_module_roots,
         )
 
     async def synthesize_response(user_message: str, completed_tasks: list) -> str:
@@ -1365,7 +1411,7 @@ async def handle_request(user_message: str, context: dict | None = None) -> str:
                 "validated findings. Please rerun after fixing sub-agent errors."
             )
 
-        spec = AGENT_SPECS["synthesizer"]
+        spec = domain_specs["synthesizer"]
         sections = []
         for task in valid_tasks:
             sections.append(
@@ -1385,9 +1431,10 @@ async def handle_request(user_message: str, context: dict | None = None) -> str:
         result = await synthesis_agent.run(synthesis_input)
         return result.output
 
+    synthesis_callback = synthesize_response if "synthesizer" in domain_specs else None
     orchestrator = Orchestrator(
         create_sub_agent=create_sub_agent,
-        synthesize_response=synthesize_response,
+        synthesize_response=synthesis_callback,
     )
     response = await orchestrator.execute(user_message, plan)
 
@@ -1444,6 +1491,12 @@ ls -la core/agent_harness/*.py core/agent_harness/tools/*.py src/app/*.py
 # src/app/schemas.py
 # src/app/agent_registry.py
 # src/app/main.py
+# src/app/domains/__init__.py
+# src/app/domains/research/__init__.py
+# src/app/domains/research/schemas.py
+# src/app/domains/research/agent_registry.py
+# src/app/domains/music/__init__.py
+# src/app/domains/music/tools/__init__.py
 ```
 
 ---
@@ -1525,13 +1578,15 @@ def run(url: str) -> dict:
 
 ## Adding a New Agent Type
 
-1. Add a new entry to `AGENT_SPECS` in `src/app/agent_registry.py`
-2. Add/update its output schema in `src/app/schemas.py`
+1. Add a new entry to `AGENT_SPECS` in the selected domain registry (e.g. `src/app/domains/research/agent_registry.py`)
+2. Add/update its output schema in the selected domain schema module (e.g. `src/app/domains/research/schemas.py`)
 3. Set `output_model_key` in that agent spec
-4. Add the key→class mapping in `OUTPUT_MODELS` in `src/app/agent_registry.py`
+4. Add the key→class mapping in `OUTPUT_MODELS` in the selected domain registry
 5. Create one file per tool in `core/agent_harness/tools/` and expose a `TOOL_SPEC` in each
 6. Ensure the new agent's tool names match `TOOL_SPEC.name`
 7. Ensure the helper functions (`get_supervisor_catalog`, `get_output_model_map`) include it
+
+For domain-specific tools, add tool modules under `src/app/domains/<domain>/tools/` and include that package in the domain's `TOOL_MODULES` list.
 
 No changes needed to core harness internals (`core/agent_harness/sub_agent.py`, `core/agent_harness/orchestrator.py`, `core/agent_harness/task_manager.py`).
 
@@ -1542,7 +1597,7 @@ No changes needed to core harness internals (`core/agent_harness/sub_agent.py`, 
 | Error | Cause | Fix |
 |---|---|---|
 | `AuthenticationError` | Missing or invalid API key | Check `.env` has `OPENAI_API_KEY` set |
-| `KeyError: '<agent_type>'` | Agent type not in app registry | Add entry to `src/app/agent_registry.py` |
+| `KeyError: '<agent_type>'` | Agent type not in selected domain registry | Add entry to `src/app/domains/<domain>/agent_registry.py` |
 | `ValidationError` | Model output failed Pydantic validation | Tighten prompts or relax your output model fields |
 | `TimeoutError` or `finish_reason=max_steps` | Agent loop exceeded step budget | Increase `max_turns` (step budget) or narrow the task brief |
 | `PermissionError: ... escapes agent workspace` | Tool tried to access files outside its sandbox | Use paths under that agent's workspace only |

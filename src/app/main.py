@@ -58,9 +58,29 @@ def clear_agent_workspace_sessions(workspace_root: Path = Path(".agent_workspace
     print(f"[Startup] Cleared {removed_count} session workspace(s) in {workspace_root}")
 
 
+def _default_demo_payload(domain: str) -> tuple[str, dict]:
+    if domain == "music":
+        return (
+            "My lead vocal sounds harsh and uneven. Suggest a clean plugin chain and starter settings.",
+            {
+                "project_type": "pop mix",
+                "target": "clear and natural lead vocal",
+            },
+        )
+    return (
+        "We're a mid-size logistics company. What AI tools should we prioritize this year, "
+        "and what's a realistic budget to get started?",
+        {
+            "industry": "logistics",
+            "company_size": "mid-size (200-500 employees)",
+        },
+    )
+
+
 async def handle_request(user_message: str, context: dict | None = None) -> str:
     domain, registry_module = _load_domain_registry_module()
     domain_specs = getattr(registry_module, "AGENT_SPECS", {})
+    tool_module_roots = getattr(registry_module, "TOOL_MODULES", ["core.agent_harness.tools"])
     agent_registry = registry_module.get_agent_registry()
     supervisor_catalog = registry_module.get_supervisor_catalog()
     output_models = registry_module.get_output_model_map()
@@ -94,6 +114,7 @@ async def handle_request(user_message: str, context: dict | None = None) -> str:
             task_brief=task_brief,
             session_id=session_id,
             workspace=workspace_root / f"{agent_type}-{task_id}",
+            tool_module_roots=tool_module_roots,
         )
 
     async def synthesize_response(user_message: str, completed_tasks: list) -> str:
@@ -144,17 +165,12 @@ async def handle_request(user_message: str, context: dict | None = None) -> str:
 
 
 if __name__ == "__main__":
+    domain_name, _ = _load_domain_registry_module()
+    demo_user_message, demo_context = _default_demo_payload(domain_name)
     clear_agent_workspace_sessions()
     asyncio.run(
         handle_request(
-            user_message = (
-                "We're a mid-size logistics company. "
-                "What AI tools should we prioritize this year, "
-                "and what's a realistic budget to get started?"
-            ),
-            context = {
-                "industry":     "logistics",
-                "company_size": "mid-size (200-500 employees)",
-            }
+            user_message=demo_user_message,
+            context=demo_context,
         )
     )

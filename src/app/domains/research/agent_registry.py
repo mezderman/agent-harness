@@ -2,6 +2,10 @@
 
 from src.app.domains.research.schemas import ResearchOutput, AnalystOutput
 
+TOOL_MODULES = [
+    "core.agent_harness.tools",
+]
+
 AGENT_SPECS: dict[str, dict] = {
     "research": {
         "description": "Find factual information using WebSearch.",

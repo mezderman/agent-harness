@@ -7,18 +7,23 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 from core.agent_harness.tools.base import ToolSpec, ToolExecutionResult
-from core.agent_harness import tools
 
 
-def load_tool_registry() -> dict[str, ToolSpec]:
+def load_tool_registry(module_roots: list[str] | None = None) -> dict[str, ToolSpec]:
+    roots = module_roots or ["core.agent_harness.tools"]
     registry: dict[str, ToolSpec] = {}
-    for m in pkgutil.iter_modules(tools.__path__):
-        if m.name.startswith("_") or m.name in {"base", "registry"}:
+    for root in roots:
+        pkg = importlib.import_module(root)
+        pkg_paths = getattr(pkg, "__path__", None)
+        if not pkg_paths:
             continue
-        mod = importlib.import_module(f"core.agent_harness.tools.{m.name}")
-        spec = getattr(mod, "TOOL_SPEC", None)
-        if isinstance(spec, ToolSpec):
-            registry[spec.name] = spec
+        for m in pkgutil.iter_modules(pkg_paths):
+            if m.name.startswith("_") or m.name in {"base", "registry"}:
+                continue
+            mod = importlib.import_module(f"{root}.{m.name}")
+            spec = getattr(mod, "TOOL_SPEC", None)
+            if isinstance(spec, ToolSpec):
+                registry[spec.name] = spec
     return registry
 
 
