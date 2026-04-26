@@ -11,21 +11,35 @@
 
 import asyncio
 import json
+import os
 import shutil
+from importlib import import_module
 from pathlib import Path
 from dotenv import load_dotenv
 from pydantic_ai import Agent
 from core.agent_harness.supervisor import run_supervisor
 from core.agent_harness.orchestrator import Orchestrator
 from core.agent_harness.sub_agent import SubAgent
-from src.app.agent_registry import (
-    AGENT_SPECS,
-    get_agent_registry,
-    get_supervisor_catalog,
-    get_output_model_map,
-)
 
 load_dotenv()
+
+
+def _load_domain_registry_module():
+    domain = (os.getenv("DEMO_DOMAIN", "research") or "research").strip().lower()
+    module_path = f"src.app.domains.{domain}.agent_registry"
+    try:
+        module = import_module(module_path)
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            f"Unknown DEMO_DOMAIN='{domain}'. Expected a module at {module_path}."
+        ) from exc
+
+    for required_name in ("get_agent_registry", "get_supervisor_catalog", "get_output_model_map"):
+        if not hasattr(module, required_name):
+            raise RuntimeError(
+                f"Domain module {module_path} is missing required symbol: {required_name}"
+            )
+    return domain, module
 
 
 def clear_agent_workspace_sessions(workspace_root: Path = Path(".agent_workspace").resolve()) -> None:
@@ -45,11 +59,14 @@ def clear_agent_workspace_sessions(workspace_root: Path = Path(".agent_workspace
 
 
 async def handle_request(user_message: str, context: dict | None = None) -> str:
-    agent_registry = get_agent_registry()
-    supervisor_catalog = get_supervisor_catalog()
-    output_models = get_output_model_map()
+    domain, registry_module = _load_domain_registry_module()
+    domain_specs = getattr(registry_module, "AGENT_SPECS", {})
+    agent_registry = registry_module.get_agent_registry()
+    supervisor_catalog = registry_module.get_supervisor_catalog()
+    output_models = registry_module.get_output_model_map()
 
     print("=" * 60)
+    print(f"DOMAIN: {domain}")
     print(f"USER: {user_message}")
     print("=" * 60)
 
@@ -92,7 +109,7 @@ async def handle_request(user_message: str, context: dict | None = None) -> str:
                 "validated findings. Please rerun after fixing sub-agent errors."
             )
 
-        spec = AGENT_SPECS["synthesizer"]
+        spec = domain_specs["synthesizer"]
         sections = []
         for task in valid_tasks:
             sections.append(
@@ -112,9 +129,10 @@ async def handle_request(user_message: str, context: dict | None = None) -> str:
         result = await synthesis_agent.run(synthesis_input)
         return result.output
 
+    synthesis_callback = synthesize_response if "synthesizer" in domain_specs else None
     orchestrator = Orchestrator(
         create_sub_agent=create_sub_agent,
-        synthesize_response=synthesize_response,
+        synthesize_response=synthesis_callback,
     )
     response = await orchestrator.execute(user_message, plan)
 
