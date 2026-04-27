@@ -4,6 +4,7 @@
 
 import uuid
 import asyncio
+import shutil
 from pathlib import Path
 from typing import Callable, Any, Awaitable
 
@@ -71,11 +72,48 @@ class Orchestrator:
 
     async def _run_sequential(self, tasks, session_id: str) -> None:
         print(f"[Orchestrator] Running {len(tasks)} agents sequentially")
-        for task in tasks:
+        for idx, task in enumerate(tasks):
+            if idx > 0:
+                prior_tasks = tasks[:idx]
+                self._attach_upstream_context(task, prior_tasks)
+                self._copy_upstream_artifacts(task, prior_tasks)
             await self._run_one_task(task, session_id)
             if task.status == TaskStatus.FAILED:
                 print(f"[Orchestrator] Stopping sequence — {task.task_id} failed")
                 break
+
+    def _attach_upstream_context(self, task, prior_tasks: list) -> None:
+        upstream_results = []
+        for prior in prior_tasks:
+            if prior.status != TaskStatus.COMPLETED:
+                continue
+            if not isinstance(prior.result, dict):
+                continue
+            upstream_results.append(
+                {
+                    "task_id": prior.task_id,
+                    "agent_type": prior.agent_type,
+                    "finish_reason": getattr(prior, "finish_reason", None),
+                    "result": prior.result,
+                }
+            )
+        if not upstream_results:
+            return
+
+        context = task.brief.setdefault("context", {})
+        context["upstream_results"] = upstream_results
+
+    def _copy_upstream_artifacts(self, task, prior_tasks: list) -> None:
+        current_input = WORKSPACE_ROOT / f"{task.agent_type}-{task.task_id}" / "input" / "upstream"
+        current_input.mkdir(parents=True, exist_ok=True)
+        for prior in prior_tasks:
+            if prior.status != TaskStatus.COMPLETED:
+                continue
+            source = WORKSPACE_ROOT / f"{prior.agent_type}-{prior.task_id}" / "output" / "result.json"
+            if not source.exists():
+                continue
+            destination = current_input / f"{prior.agent_type}-{prior.task_id}.result.json"
+            shutil.copyfile(source, destination)
 
     async def _run_one_task(self, task, session_id: str) -> None:
         self.task_manager.mark_running(task.task_id)
